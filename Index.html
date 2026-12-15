@@ -949,56 +949,45 @@
     5: {name:'INFIERNO', time:1800, total:1000, choices:4}
   };
 
-  // Comunicación entre Netlify y Google Apps Script sin depender de CORS.
-  // La respuesta llega mediante postMessage desde un iframe de envío POST.
-  const QUIZ_API_URL = 'https://script.google.com/a/macros/universidaddeleon.edu.mx/s/AKfycbyb6T72vdwNBOC_LZwXqFTGsWeGd-JTumE8nhFOGB3vGblLc0hzAmHOdxUrNZcF6Oh4/exec';
-  const quizApiPending = new Map();
-
-  window.addEventListener('message', event => {
-    const packet = event.data;
-    if (!packet || packet.type !== 'QUIZ_MENTAL_PRO_RESPONSE' || !packet.requestId) return;
-    const pending = quizApiPending.get(packet.requestId);
-    if (!pending) return;
-    quizApiPending.delete(packet.requestId);
-    clearTimeout(pending.timeout);
-    if (pending.iframe && pending.iframe.parentNode) pending.iframe.parentNode.removeChild(pending.iframe);
-    if (pending.form && pending.form.parentNode) pending.form.parentNode.removeChild(pending.form);
-    if (packet.ok) pending.resolve(packet.data);
-    else pending.reject(new Error(packet.error || 'No se pudo completar la operación.'));
-  });
-
+  // Comunicación nativa con Google Apps Script.
+  // La aplicación debe abrirse desde su URL /exec, no desde Netlify.
   function quizApi(method, ...args) {
+    const metodosPermitidos = new Set([
+      'obtenerInicio',
+      'iniciarPartida',
+      'finalizarPartida',
+      'guardarFotoJugador',
+      'obtenerFotosJugador'
+    ]);
+
     return new Promise((resolve, reject) => {
-      const requestId = 'qmp_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-      const iframe = document.createElement('iframe');
-      iframe.name = 'quiz_api_' + requestId;
-      iframe.style.display = 'none';
-      iframe.setAttribute('aria-hidden', 'true');
+      if (!metodosPermitidos.has(method)) {
+        reject(new Error('Operación no permitida: ' + method));
+        return;
+      }
 
-      const form = document.createElement('form');
-      form.method = 'POST';
-      form.action = QUIZ_API_URL;
-      form.target = iframe.name;
-      form.enctype = 'application/x-www-form-urlencoded';
-      form.style.display = 'none';
+      if (typeof google === 'undefined' ||
+          !google.script ||
+          !google.script.run) {
+        reject(new Error(
+          'Abre QUIZ MENTAL PRO desde el enlace publicado de Google Apps Script (/exec).'
+        ));
+        return;
+      }
 
-      const field = document.createElement('input');
-      field.type = 'hidden';
-      field.name = 'payload';
-      field.value = JSON.stringify({ method, args, requestId });
-      form.appendChild(field);
+      try {
+        const runner = google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(error => {
+            reject(new Error(
+              error && error.message ? error.message : String(error)
+            ));
+          });
 
-      const timeout = setTimeout(() => {
-        quizApiPending.delete(requestId);
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-        if (form.parentNode) form.parentNode.removeChild(form);
-        reject(new Error('La conexión con el servidor tardó demasiado. Comprueba tu conexión e inténtalo de nuevo.'));
-      }, 120000);
-
-      quizApiPending.set(requestId, { resolve, reject, iframe, form, timeout });
-      document.body.appendChild(iframe);
-      document.body.appendChild(form);
-      form.submit();
+        runner[method](...args);
+      } catch (error) {
+        reject(error);
+      }
     });
   }
 
